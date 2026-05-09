@@ -38,7 +38,6 @@ const AMAZON_BEDROCK_PROVIDER_NAME: &str = "Amazon Bedrock";
 pub const AMAZON_BEDROCK_PROVIDER_ID: &str = "amazon-bedrock";
 pub const AMAZON_BEDROCK_DEFAULT_BASE_URL: &str =
     "https://bedrock-mantle.us-east-1.api.aws/openai/v1";
-const CHAT_WIRE_API_REMOVED_ERROR: &str = "`wire_api = \"chat\"` is no longer supported.\nHow to fix: set `wire_api = \"responses\"` in your provider config.\nMore info: https://github.com/openai/codex/discussions/7782";
 pub const LEGACY_OLLAMA_CHAT_PROVIDER_ID: &str = "ollama-chat";
 pub const OLLAMA_CHAT_PROVIDER_REMOVED_ERROR: &str = "`ollama-chat` is no longer supported.\nHow to fix: replace `ollama-chat` with `ollama` in `model_provider`, `oss_provider`, or `--local-provider`.\nMore info: https://github.com/openai/codex/discussions/7782";
 
@@ -49,12 +48,15 @@ pub enum WireApi {
     /// The Responses API exposed by OpenAI at `/v1/responses`.
     #[default]
     Responses,
+    /// The Chat Completions API exposed by OpenAI-compatible providers at `/v1/chat/completions`.
+    Chat,
 }
 
 impl fmt::Display for WireApi {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let value = match self {
             Self::Responses => "responses",
+            Self::Chat => "chat",
         };
         f.write_str(value)
     }
@@ -68,8 +70,11 @@ impl<'de> Deserialize<'de> for WireApi {
         let value = String::deserialize(deserializer)?;
         match value.as_str() {
             "responses" => Ok(Self::Responses),
-            "chat" => Err(serde::de::Error::custom(CHAT_WIRE_API_REMOVED_ERROR)),
-            _ => Err(serde::de::Error::unknown_variant(&value, &["responses"])),
+            "chat" => Ok(Self::Chat),
+            _ => Err(serde::de::Error::unknown_variant(
+                &value,
+                &["responses", "chat"],
+            )),
         }
     }
 }
@@ -394,9 +399,11 @@ impl ModelProviderInfo {
 
 pub const DEFAULT_LMSTUDIO_PORT: u16 = 1234;
 pub const DEFAULT_OLLAMA_PORT: u16 = 11434;
+pub const DEFAULT_VLLM_PORT: u16 = 8000;
 
 pub const LMSTUDIO_OSS_PROVIDER_ID: &str = "lmstudio";
 pub const OLLAMA_OSS_PROVIDER_ID: &str = "ollama";
+pub const VLLM_OSS_PROVIDER_ID: &str = "vllm";
 
 /// Built-in default provider list.
 pub fn built_in_model_providers(
@@ -420,6 +427,10 @@ pub fn built_in_model_providers(
         (
             LMSTUDIO_OSS_PROVIDER_ID,
             create_oss_provider(DEFAULT_LMSTUDIO_PORT, WireApi::Responses),
+        ),
+        (
+            VLLM_OSS_PROVIDER_ID,
+            create_oss_provider(DEFAULT_VLLM_PORT, WireApi::Chat),
         ),
     ]
     .into_iter()
@@ -456,6 +467,27 @@ pub fn merge_configured_model_providers(
                 if let Some(region) = aws_override.region {
                     built_in_aws.region = Some(region);
                 }
+            }
+        } else if key == VLLM_OSS_PROVIDER_ID {
+            // vllm always uses Chat Completions; merge user overrides on top.
+            if let Some(built_in) = model_providers.get(&key) {
+                let base_url = provider.base_url.or(built_in.base_url.clone());
+                let name = if provider.name.is_empty() {
+                    built_in.name.clone()
+                } else {
+                    provider.name
+                };
+                model_providers.insert(key, ModelProviderInfo {
+                    name,
+                    base_url,
+                    wire_api: WireApi::Chat, // vllm always speaks Chat
+                    ..provider
+                });
+            } else {
+                model_providers.insert(key, ModelProviderInfo {
+                    wire_api: WireApi::Chat,
+                    ..provider
+                });
             }
         } else {
             model_providers.entry(key).or_insert(provider);

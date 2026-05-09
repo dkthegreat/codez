@@ -3,12 +3,14 @@
 use codex_core::config::Config;
 use codex_model_provider_info::LMSTUDIO_OSS_PROVIDER_ID;
 use codex_model_provider_info::OLLAMA_OSS_PROVIDER_ID;
+use codex_model_provider_info::VLLM_OSS_PROVIDER_ID;
 
 /// Returns the default model for a given OSS provider.
 pub fn get_default_model_for_oss_provider(provider_id: &str) -> Option<&'static str> {
     match provider_id {
         LMSTUDIO_OSS_PROVIDER_ID => Some(codex_lmstudio::DEFAULT_OSS_MODEL),
         OLLAMA_OSS_PROVIDER_ID => Some(codex_ollama::DEFAULT_OSS_MODEL),
+        VLLM_OSS_PROVIDER_ID => None,
         _ => None,
     }
 }
@@ -29,6 +31,9 @@ pub async fn ensure_oss_provider_ready(
             codex_ollama::ensure_oss_ready(config)
                 .await
                 .map_err(|e| std::io::Error::other(format!("OSS setup failed: {e}")))?;
+        }
+        VLLM_OSS_PROVIDER_ID => {
+            // vLLM runs externally; no model download or version check needed.
         }
         _ => {
             // Unknown provider, skip setup

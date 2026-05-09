@@ -28,6 +28,10 @@ regex-lite = { workspace = true }
 tokio-util = { workspace = true, features = ["codec", "io"] }
 url = { workspace = true }
 
+# Build OpenSSL from source when system openssl-dev is not available.
+[target.x86_64-unknown-linux-gnu.dependencies]
+openssl-sys = { workspace = true, features = ["vendored"] }
+
 [dev-dependencies]
 anyhow = { workspace = true }
 assert_matches = { workspace = true }
