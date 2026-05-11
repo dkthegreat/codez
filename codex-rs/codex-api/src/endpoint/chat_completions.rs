@@ -148,6 +148,16 @@ struct ChatCompletionRequest<'a> {
     stream: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     max_tokens: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    thinking: Option<ThinkingConfig>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reasoning_effort: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+struct ThinkingConfig {
+    #[serde(rename = "type")]
+    thinking_type: String,
 }
 
 #[derive(Debug, Serialize, Clone)]
@@ -272,6 +282,15 @@ fn convert_to_chat_request(request: &ResponsesApiRequest) -> ChatCompletionReque
         Some(Value::String(request.tool_choice.clone()))
     };
 
+    let model_lower = request.model.to_lowercase();
+    let thinking = if model_lower.contains("deepseek") || model_lower.contains("qwen") {
+        Some(ThinkingConfig {
+            thinking_type: "enabled".to_string(),
+        })
+    } else {
+        None
+    };
+
     ChatCompletionRequest {
         model: &request.model,
         messages,
@@ -279,6 +298,8 @@ fn convert_to_chat_request(request: &ResponsesApiRequest) -> ChatCompletionReque
         tool_choice,
         stream: true,
         max_tokens: None,
+        thinking,
+        reasoning_effort: None,
     }
 }
 
@@ -533,6 +554,8 @@ struct ChatDelta {
     content: Option<String>,
     #[serde(default)]
     tool_calls: Option<Vec<ChatToolCallDelta>>,
+    #[serde(default)]
+    reasoning: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -569,6 +592,8 @@ async fn process_chat_sse(
     let mut created_sent = false;
     let mut text_buf = String::new();
     let mut tool_calls_state: Vec<ToolCallAccumulator> = Vec::new();
+    let mut reasoning_buf = String::new();
+    let mut reasoning_added = false;
     let mut response_id = String::new();
 
     loop {
@@ -600,6 +625,7 @@ async fn process_chat_sse(
         if sse.data == "[DONE]" {
             emit_final_events(
                 &mut text_buf,
+                &mut reasoning_buf,
                 &tool_calls_state,
                 &mut response_id,
                 &tx_event,
@@ -642,6 +668,29 @@ async fn process_chat_sse(
                         .send(Ok(ResponseEvent::OutputTextDelta(content.clone())))
                         .await;
                     text_buf.push_str(content);
+                }
+            }
+
+            if let Some(ref reasoning) = delta.reasoning {
+                if !reasoning.is_empty() {
+                    if !reasoning_added {
+                        reasoning_added = true;
+                        let _ = tx_event.send(Ok(ResponseEvent::OutputItemAdded(
+                            ResponseItem::Reasoning {
+                                id: String::new(),
+                                summary: vec![],
+                                content: None,
+                                encrypted_content: None,
+                            }
+                        ))).await;
+                    }
+                    let _ = tx_event
+                        .send(Ok(ResponseEvent::ReasoningContentDelta {
+                            delta: reasoning.clone(),
+                            content_index: 0,
+                        }))
+                        .await;
+                    reasoning_buf.push_str(reasoning);
                 }
             }
 
@@ -699,6 +748,7 @@ async fn process_chat_sse(
                 if finish_reason == "stop" || finish_reason == "tool_calls" {
                     emit_final_events(
                         &mut text_buf,
+                        &mut reasoning_buf,
                         &tool_calls_state,
                         &mut response_id,
                         &tx_event,
@@ -713,10 +763,27 @@ async fn process_chat_sse(
 
 async fn emit_final_events(
     text_buf: &mut String,
+    reasoning_buf: &mut String,
     tool_calls_state: &[ToolCallAccumulator],
     response_id: &mut String,
     tx_event: &mpsc::Sender<Result<ResponseEvent, ApiError>>,
 ) {
+    if !reasoning_buf.is_empty() {
+        let output_item = ResponseItem::Reasoning {
+            id: "reasoning-0".to_string(),
+            summary: vec![],
+            content: Some(vec![
+                codex_protocol::models::ReasoningItemContent::ReasoningText {
+                    text: std::mem::take(reasoning_buf),
+                }
+            ]),
+            encrypted_content: None,
+        };
+        let _ = tx_event
+            .send(Ok(ResponseEvent::OutputItemDone(output_item)))
+            .await;
+    }
+
     if !text_buf.is_empty() {
         let output_item = ResponseItem::Message {
             id: None,
